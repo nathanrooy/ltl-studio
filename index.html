@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LTL Studio — Visual Route Editor &amp; Git Workspace</title>
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+    crossorigin=""
+  />
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div id="app">
+    <!-- Top Telemetry & Map Controls Bar -->
+    <header id="hud">
+      <div class="hud-left">
+        <div class="brand">
+          <span class="brand-dot"></span>
+          <span class="brand-title">LTL STUDIO</span>
+        </div>
+        <div class="branch-status" id="branch-pill" title="Active Git branch">
+          <span class="branch-icon">⎇</span>
+          <span id="hud-branch">main</span>
+          <span id="hud-dirty" class="badge-clean">CLEAN</span>
+        </div>
+      </div>
+
+      <div class="hud-metrics" id="hud-metrics">
+        <button
+          type="button"
+          class="metric metric-primary metric-clickable"
+          id="btn-score-history"
+          title="Click to open LTL Score history chart (Commit Count vs Score)"
+        >
+          <span class="m-label">LTL SCORE</span>
+          <span class="m-val" id="m-score">0.0000</span>
+          <span class="m-delta" id="m-score-delta"></span>
+          <svg class="score-chart-icon" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+            <polyline points="1.5,12.5 5.5,8.5 9,10 14.5,3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+            <circle cx="14.5" cy="3.5" r="1.6" fill="currentColor" />
+          </svg>
+        </button>
+        <div class="metric">
+          <span class="m-label">LENGTH</span>
+          <span class="m-val" id="m-len">0.00</span>
+          <button type="button" class="m-unit-btn" id="btn-unit-toggle" title="Click to switch between km and mi">km</button>
+          <span class="m-delta" id="m-len-delta"></span>
+        </div>
+        <div class="metric">
+          <span class="m-label" id="m-gap-label">OPEN GAP</span>
+          <span class="m-val" id="m-gap">0 m</span>
+        </div>
+        <div class="metric">
+          <span class="m-label">STATUS</span>
+          <span class="m-status status-ok" id="m-valid">VALID</span>
+        </div>
+      </div>
+
+      <div class="hud-right">
+        <button class="hud-toggle active" id="btn-hints" title="Toggle green ΔD=0 zone, convex hull &amp; calipers">Hints</button>
+        <button class="hud-toggle active" id="btn-diff" title="Highlight diff against HEAD">Diff</button>
+        <button class="hud-toggle" id="btn-toggle-sidebar" title="Toggle Git sidebar">Git ▸</button>
+      </div>
+    </header>
+
+    <!-- Main Map Container -->
+    <main id="workspace">
+      <div id="map"></div>
+
+      <!-- Left Floating Blender-Style Editing Toolbar -->
+      <aside id="tool-rail">
+        <!-- Single Edit-Mode Selector: Vertex vs Edge (Tab to flip) -->
+        <div class="mode-switch" id="mode-switch" title="Edit mode: Vertex (1) or Edge (2) — press Tab to toggle">
+          <button type="button" class="mode-opt active" data-mode="vertex" title="Vertex mode (Key: 1 / Tab) — click an endpoint to extend or snap-join, drag any vertex to move">
+            <svg viewBox="0 0 18 18" width="15" height="15" aria-hidden="true">
+              <line x1="3" y1="14" x2="9" y2="5" stroke="currentColor" stroke-width="1.5" opacity="0.55" />
+              <line x1="9" y1="5" x2="15" y2="12" stroke="currentColor" stroke-width="1.5" opacity="0.55" />
+              <circle cx="3" cy="14" r="2.2" fill="currentColor" />
+              <circle cx="9" cy="5" r="2.6" fill="currentColor" />
+              <circle cx="15" cy="12" r="2.2" fill="currentColor" />
+            </svg>
+            <span>Vertex</span>
+          </button>
+          <button type="button" class="mode-opt" data-mode="edge" title="Edge mode (Key: 2 / Tab) — select edges to delete, split gaps, subdivide, or bend">
+            <svg viewBox="0 0 18 18" width="15" height="15" aria-hidden="true">
+              <line x1="3" y1="14" x2="15" y2="4" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" />
+              <circle cx="3" cy="14" r="1.8" fill="none" stroke="currentColor" stroke-width="1.4" opacity="0.7" />
+              <circle cx="15" cy="4" r="1.8" fill="none" stroke="currentColor" stroke-width="1.4" opacity="0.7" />
+            </svg>
+            <span>Edge</span>
+          </button>
+        </div>
+
+        <div class="rail-sep"></div>
+
+        <button class="tool-btn tool-sub tool-new-subpath" id="btn-new-subpath" title="Start a new disconnected subpath anywhere on the map (Key: N)">
+          <span class="t-key">+P</span>
+          <span class="t-name">Subpath</span>
+        </button>
+        <button class="tool-btn tool-sub" id="btn-streetview" title="Click anywhere on map to open Google Maps Street View (Key: G, or Alt+Click anytime)">
+          <span class="t-key">SV</span>
+          <span class="t-name">Street</span>
+        </button>
+        <button class="tool-btn tool-sub" id="btn-undo" title="Undo edit (Cmd/Ctrl+Z)">
+          <span class="t-key">↶</span>
+          <span class="t-name">Undo</span>
+        </button>
+        <button class="tool-btn tool-sub" id="btn-redo" title="Redo edit (Cmd/Ctrl+Shift+Z)">
+          <span class="t-key">↷</span>
+          <span class="t-name">Redo</span>
+        </button>
+        <button class="tool-btn tool-sub" id="btn-fit" title="Zoom to fit all subpaths (Key: F)">
+          <span class="t-key">⌖</span>
+          <span class="t-name">Fit</span>
+        </button>
+        <button class="tool-btn tool-sub" id="btn-clear" title="Clear draft to start a blank route">
+          <span class="t-key">✦</span>
+          <span class="t-name">Clear</span>
+        </button>
+
+        <div class="rail-sep"></div>
+
+        <div class="mode-switch basemap-switch" id="basemap-switch" title="Basemap layer: Satellite or OSM Streets (Key: M)">
+          <button type="button" class="mode-opt active" data-basemap="satellite" title="Satellite imagery (Esri)">Sat</button>
+          <button type="button" class="mode-opt" data-basemap="streets" title="OpenStreetMap streets">OSM</button>
+        </div>
+      </aside>
+
+      <!-- Multi-Subpath Quick Selector Strip (auto-shown when > 1 subpath exists) -->
+      <div id="subpath-bar" class="hidden"></div>
+
+      <!-- Floating Cursor In-Edit Delta & Peak-Capture Box -->
+      <div id="cursor-hud" class="cursor-hud hidden">
+        <div class="ch-row">
+          <span class="ch-delta" id="ch-delta">+0.0000</span>
+          <span class="ch-trend" id="ch-trend"></span>
+          <span class="ch-badge hidden" id="ch-badge">★ MAX</span>
+        </div>
+        <div class="ch-sub" id="ch-sub"></div>
+      </div>
+
+      <!-- Right-Click Map Context Menu (Google Maps / Street View / New Subpath) -->
+      <div id="map-context-menu" class="context-menu hidden">
+        <button type="button" class="ctx-item" id="ctx-streetview">Open Street View here</button>
+        <button type="button" class="ctx-item" id="ctx-gmaps">Open Google Maps here</button>
+        <div class="ctx-sep"></div>
+        <button type="button" class="ctx-item" id="ctx-new-subpath">Start new subpath here</button>
+      </div>
+
+      <!-- Live Contextual Tool Banner (bottom-left over map) -->
+      <div id="tool-banner">
+        <span id="tool-hint-text">Vertex mode: Click an endpoint to extend (click another path's endpoint to snap-join). Drag any node to move.</span>
+        <div id="vertex-actions" class="banner-actions hidden">
+          <button class="btn-xs btn-accent hidden" id="btn-vtx-split">Split</button>
+          <button class="btn-xs btn-danger-ghost" id="btn-vtx-delete">Delete (Del)</button>
+          <button class="btn-xs btn-ghost" id="btn-vtx-sv">Street View</button>
+          <button class="btn-xs btn-ghost" id="btn-vtx-done">Done (Esc)</button>
+        </div>
+        <div id="edge-actions" class="banner-actions hidden">
+          <button class="btn-xs btn-accent" id="btn-edge-subdivide">Subdivide (S)</button>
+          <button class="btn-xs btn-danger-ghost" id="btn-edge-delete">Delete Edge (Del)</button>
+          <button class="btn-xs btn-ghost" id="btn-edge-clear">Clear (Esc)</button>
+        </div>
+      </div>
+
+      <!-- Legend Pill (top-left over map) -->
+      <div id="map-legend">
+        <span><i class="sw sw-base"></i>HEAD / Subpaths</span>
+        <span><i class="sw sw-added"></i>Draft Added</span>
+        <span><i class="sw sw-removed"></i>HEAD Removed</span>
+        <span><i class="sw sw-green"></i>0-Cost Flank (ΔD=0)</span>
+        <span><i class="sw sw-hull"></i>Hull &amp; Calipers</span>
+      </div>
+
+      <!-- Right Collapsible Git & Commit Graph Sidebar -->
+      <aside id="git-sidebar">
+        <!-- Working Tree / Commit Box -->
+        <section class="panel-section">
+          <div class="section-head">
+            <h3>Working Tree</h3>
+            <span class="diff-chip" id="diff-summary">Clean (matches HEAD)</span>
+          </div>
+          <div class="commit-form">
+            <input
+              type="text"
+              id="commit-msg"
+              placeholder="Commit message (e.g. Straighten 82nd–86th comb)..."
+              autocomplete="off"
+            />
+            <div class="btn-row">
+              <button class="btn btn-primary" id="btn-commit" disabled>Commit to <span id="btn-commit-branch">main</span></button>
+              <button class="btn btn-danger-ghost" id="btn-discard" disabled title="Discard uncommitted edits (git checkout -- route)">Discard</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Branch Management -->
+        <section class="panel-section">
+          <div class="section-head">
+            <h3>Branches</h3>
+            <div class="btn-row-tight">
+              <button class="btn-xs btn-ghost" id="btn-fork" title="Fork new branch from HEAD">+ Fork</button>
+              <button class="btn-xs btn-emerald hidden" id="btn-merge-main" title="Merge or fast-forward this branch into main">Merge → main</button>
+            </div>
+          </div>
+          <div class="branch-bar">
+            <select id="branch-select" aria-label="Switch branch"></select>
+            <button class="btn-xs btn-danger-ghost hidden" id="btn-delete-branch" title="Delete selected branch">✕</button>
+          </div>
+        </section>
+
+        <!-- Visual Git Commit DAG -->
+        <section class="panel-section panel-grow">
+          <div class="section-head">
+            <h3>Commit Graph</h3>
+            <span class="muted-note" id="commit-count">0 commits</span>
+          </div>
+          <div id="commit-graph-scroll">
+            <div id="commit-graph-container"></div>
+          </div>
+        </section>
+
+        <!-- Export / Import / GitHub Sync -->
+        <section class="panel-section panel-footer">
+          <div class="section-head">
+            <h3>Export / Sync</h3>
+            <span class="muted-note" id="gh-status-pill">Local IndexedDB</span>
+          </div>
+          <div class="export-grid">
+            <button class="btn-sm" id="btn-exp-geojson" title="Download active commit/draft as GeoJSON">↓ GeoJSON</button>
+            <button class="btn-sm" id="btn-exp-gpx" title="Download active commit/draft as GPX for longtinyloop.com">↓ GPX</button>
+            <button class="btn-sm btn-accent-soft" id="btn-exp-fastimport" title="Export full Git repo (all commits &amp; branches) as git fast-import stream">↓ Git Repo</button>
+            <button class="btn-sm" id="btn-exp-bundle" title="Export full local backup (.ltl-repo.json)">↓ Backup</button>
+            <button class="btn-sm" id="btn-import" title="Import .geojson, .gpx, or .ltl-repo.json">↑ Import</button>
+            <button class="btn-sm btn-gh" id="btn-github-modal" title="Pull &amp; push directly to a GitHub repository">GitHub Sync</button>
+          </div>
+          <input type="file" id="file-import" accept=".geojson,.json,.gpx" class="hidden" />
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <!-- LTL Score History Chart Modal -->
+  <div id="modal-history" class="modal-backdrop hidden">
+    <div class="modal-card modal-chart">
+      <div class="modal-head">
+        <div>
+          <h3>LTL Score History</h3>
+          <span class="muted-note" id="history-subtitle">Commit progression on branch main</span>
+        </div>
+        <button class="modal-close" data-close="modal-history">✕</button>
+      </div>
+
+      <div class="history-controls">
+        <div class="seg-group" id="history-scope-group">
+          <button class="seg-btn active" data-hscope="branch">Active Branch</button>
+          <button class="seg-btn" data-hscope="all">All Commits</button>
+        </div>
+        <div class="seg-group" id="history-metric-group">
+          <button class="seg-btn active" data-hmetric="score">LTL Score</button>
+          <button class="seg-btn" data-hmetric="phi">Φ Density</button>
+          <button class="seg-btn" data-hmetric="length" id="hmetric-len-btn">Length (km)</button>
+          <button class="seg-btn" data-hmetric="diameter" id="hmetric-diam-btn">D_hull (km)</button>
+        </div>
+      </div>
+
+      <div class="history-kpis" id="history-kpis">
+        <div class="kpi-card">
+          <span class="kpi-label">CURRENT</span>
+          <span class="kpi-val" id="hk-current">0.0000</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">PEAK</span>
+          <span class="kpi-val kpi-green" id="hk-peak">0.0000</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">COMMITS</span>
+          <span class="kpi-val" id="hk-commits">0</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">NET GAIN</span>
+          <span class="kpi-val" id="hk-gain">+0.0000</span>
+        </div>
+      </div>
+
+      <div id="history-chart-wrap">
+        <svg id="history-chart-svg" viewBox="0 0 680 320" preserveAspectRatio="xMidYMid meet"></svg>
+        <div id="history-tooltip" class="history-tooltip hidden"></div>
+      </div>
+
+      <div class="history-foot">
+        <span class="muted-note">Hover any point for commit metrics · Click a commit point to diff it on the map</span>
+        <button class="btn btn-primary" data-close="modal-history">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Fork Branch Modal -->
+  <div id="modal-fork" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Fork New Branch</h3>
+        <button class="modal-close" data-close="modal-fork">✕</button>
+      </div>
+      <p class="modal-desc">Branch off commit <code id="fork-base-sha"></code> to experiment safely without touching <code>main</code>.</p>
+      <label class="field-label">Branch Name</label>
+      <input type="text" id="fork-name-input" placeholder="e.g. bay-ridge-comb-v2" autocomplete="off" />
+      <div class="modal-actions">
+        <button class="btn btn-ghost" data-close="modal-fork">Cancel</button>
+        <button class="btn btn-primary" id="btn-fork-confirm">Create &amp; Switch</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Git Fast-Import Instructions Modal -->
+  <div id="modal-fastimport" class="modal-backdrop hidden">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <h3>Real Git Repository Exported</h3>
+        <button class="modal-close" data-close="modal-fastimport">✕</button>
+      </div>
+      <p class="modal-desc">
+        Downloaded <code id="fi-filename">ltl-repo.fast-import</code> containing every commit, branch, fork, merge, and <code>route.geojson</code>.
+        Reconstruct a native local <code>.git</code> repo and push with your normal SSH key:
+      </p>
+      <pre class="code-box" id="fi-commands"></pre>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" id="btn-copy-fi">Copy Commands</button>
+        <button class="btn btn-primary" data-close="modal-fastimport">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- GitHub Direct Sync Modal (api.github.com — zero proxy!) -->
+  <div id="modal-github" class="modal-backdrop hidden">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <h3>Direct GitHub Sync (api.github.com)</h3>
+        <button class="modal-close" data-close="modal-github">✕</button>
+      </div>
+      <p class="modal-desc">
+        Talks directly to GitHub’s REST Git Data API (native CORS, no backend/proxy). Every commit versions a single <code>route.geojson</code> file that renders natively on GitHub.
+      </p>
+      <div class="field-grid">
+        <div>
+          <label class="field-label">Owner / Username</label>
+          <input type="text" id="gh-owner" placeholder="nathanrooy" />
+        </div>
+        <div>
+          <label class="field-label">Repository Name</label>
+          <input type="text" id="gh-repo" placeholder="ltl-routes" />
+        </div>
+      </div>
+      <label class="field-label">Route File Path in Repo</label>
+      <input type="text" id="gh-path" value="route.geojson" />
+      <label class="field-label">
+        Fine-Grained PAT <span class="muted-note">(optional for public Pull; needs Contents: Read &amp; Write for Push; stored only in localStorage)</span>
+      </label>
+      <input type="password" id="gh-token" placeholder="github_pat_..." autocomplete="off" />
+      <div id="gh-feedback" class="gh-feedback hidden"></div>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" data-close="modal-github">Close</button>
+        <button class="btn btn-secondary" id="btn-gh-pull">Pull All Branches</button>
+        <button class="btn btn-primary" id="btn-gh-push">Push Active Branch</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast notification -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script
+    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+    crossorigin=""
+  ></script>
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
