@@ -103,6 +103,25 @@ test("exportFastImportStream reconstructs a real Git repository with MultiLineSt
       .split("\n");
     assert.ok(branches.includes("main"));
     assert.ok(branches.includes("join-exp"));
+
+    // Roundtrip 1: Import our own exported `.fast-import` stream back into a fresh LTLGitRepo
+    const imported = new LTLGitRepo();
+    const res1 = await imported.importFastImportStream(stream, "my-nyc-loop.fast-import");
+    assert.equal(imported.name, "my-nyc-loop");
+    assert.equal(res1.commits, 4);
+    assert.equal(res1.branches, 2);
+    assert.ok(imported.branches.main && imported.branches["join-exp"]);
+    assert.equal(imported.headCommit.paths.length, 1);
+    assert.ok(imported.headCommit.parentId && imported.headCommit.parent2Id);
+    assert.equal(imported.commits[imported.headCommit.parentId].paths.length, 3);
+
+    // Roundtrip 2: Import genuine `git fast-export --all` output from a real CLI `.git` repo!
+    const gitExport = execFileSync("git", ["fast-export", "--all"], { cwd: tmpDir, encoding: "utf8" });
+    const fromRealGit = new LTLGitRepo();
+    const res2 = await fromRealGit.importFastImportStream(gitExport, "real-git-export");
+    assert.equal(res2.commits, 4);
+    assert.equal(res2.branches, 2);
+    assert.equal(fromRealGit.headCommit.paths.length, 1);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

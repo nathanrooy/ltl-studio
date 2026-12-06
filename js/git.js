@@ -563,6 +563,206 @@ export class LTLGitRepo {
     return lines.join("\n") + "\n";
   }
 
+  /**
+   * Import a full Git repository from a `.fast-import` (or `git fast-export --all`) stream!
+   * Restores all commits, branches, forks, 2-parent merges, and multi-subpath GeoJSON routes.
+   */
+  async importFastImportStream(streamText, repoName = "ltl-route-repo") {
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    const bytes = encoder.encode(streamText);
+    const len = bytes.length;
+    let pos = 0;
+
+    const readLine = () => {
+      if (pos >= len) return null;
+      let end = pos;
+      while (end < len && bytes[end] !== 0x0a) end++;
+      let lineEnd = end;
+      if (lineEnd > pos && bytes[lineEnd - 1] === 0x0d) lineEnd--;
+      const line = decoder.decode(bytes.subarray(pos, lineEnd));
+      pos = end < len ? end + 1 : len;
+      return line;
+    };
+
+    const peekLine = () => {
+      const saved = pos;
+      const line = readLine();
+      pos = saved;
+      return line;
+    };
+
+    const readData = (byteLen) => {
+      const slice = bytes.subarray(pos, pos + byteLen);
+      pos = Math.min(len, pos + byteLen);
+      return decoder.decode(slice);
+    };
+
+    const blobs = new Map();
+    const markToCommitId = new Map();
+    const refTip = new Map();
+    const loadedCommits = {};
+
+    while (pos < len) {
+      const line = readLine();
+      if (line === null) break;
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      if (trimmed === "done") break;
+
+      if (trimmed === "blob") {
+        let mark = null;
+        while (pos < len) {
+          const p = peekLine();
+          if (p === null) break;
+          if (p.startsWith("mark :")) {
+            readLine();
+            mark = p.slice(6).trim();
+          } else if (p.startsWith("data ")) {
+            readLine();
+            const n = Number.parseInt(p.slice(5).trim(), 10);
+            const content = readData(Number.isFinite(n) ? n : 0);
+            if (mark) blobs.set(mark, content);
+            break;
+          } else {
+            break;
+          }
+        }
+        continue;
+      }
+
+      if (trimmed.startsWith("reset ")) {
+        const ref = trimmed.slice(6).trim();
+        let next = peekLine();
+        while (next !== null && next.trim() === "") {
+          readLine();
+          next = peekLine();
+        }
+        if (next && next.startsWith("from :")) {
+          readLine();
+          const targetId = markToCommitId.get(next.slice(6).trim());
+          if (targetId) refTip.set(ref, targetId);
+        } else {
+          refTip.delete(ref);
+        }
+        continue;
+      }
+
+      if (trimmed.startsWith("commit ")) {
+        const ref = trimmed.slice(7).trim();
+        let mark = null;
+        let timestamp = new Date().toISOString();
+        let rawMsg = "Update route";
+        let parentId = refTip.get(ref) || null;
+        let hasExplicitFrom = false;
+        let parent2Id = null;
+        let geojsonText = null;
+
+        while (pos < len) {
+          const p = peekLine();
+          if (p === null) break;
+          if (p === "") {
+            readLine();
+            if (geojsonText !== null) break;
+            continue;
+          }
+          if (
+            p.startsWith("commit ") ||
+            p.startsWith("reset ") ||
+            p.startsWith("blob") ||
+            p.startsWith("tag ") ||
+            p === "done"
+          ) {
+            break;
+          }
+          readLine();
+          if (p.startsWith("mark :")) {
+            mark = p.slice(6).trim();
+          } else if (p.startsWith("committer ") || p.startsWith("author ")) {
+            const m = p.match(/>\s+(\d+)\s+[+-]\d{4}/);
+            if (m) timestamp = new Date(Number(m[1]) * 1000).toISOString();
+          } else if (p.startsWith("data ")) {
+            const n = Number.parseInt(p.slice(5).trim(), 10);
+            rawMsg = readData(Number.isFinite(n) ? n : 0);
+          } else if (p.startsWith("from :")) {
+            hasExplicitFrom = true;
+            parentId = markToCommitId.get(p.slice(6).trim()) || null;
+          } else if (p.startsWith("merge :")) {
+            const p2 = markToCommitId.get(p.slice(7).trim()) || null;
+            if (p2 && !parent2Id) parent2Id = p2;
+          } else if (p.startsWith("M ")) {
+            const mInline = p.match(/^M\s+\S+\s+inline\s+(.+)$/);
+            const mBlob = p.match(/^M\s+\S+\s+:(\S+)\s+(.+)$/);
+            if (mInline) {
+              const fPath = mInline[1].trim();
+              const dLine = readLine();
+              if (dLine && dLine.startsWith("data ")) {
+                const n = Number.parseInt(dLine.slice(5).trim(), 10);
+                const content = readData(Number.isFinite(n) ? n : 0);
+                if (fPath.endsWith(".geojson") || fPath.endsWith(".json")) {
+                  if (!geojsonText || fPath.endsWith("route.geojson")) geojsonText = content;
+                }
+              }
+            } else if (mBlob) {
+              const bMark = mBlob[1];
+              const fPath = mBlob[2].trim();
+              if ((fPath.endsWith(".geojson") || fPath.endsWith(".json")) && blobs.has(bMark)) {
+                if (!geojsonText || fPath.endsWith("route.geojson")) geojsonText = blobs.get(bMark);
+              }
+            }
+          }
+        }
+
+        if (!hasExplicitFrom && !refTip.has(ref)) parentId = null;
+
+        let paths = null;
+        if (geojsonText) {
+          try {
+            paths = parseGeoJSON(geojsonText).paths;
+          } catch {
+            paths = null;
+          }
+        }
+        if (!paths && parentId && loadedCommits[parentId]) {
+          paths = loadedCommits[parentId].paths;
+        }
+        if (!paths) continue;
+
+        // Strip auto-appended "\n\nScore: ..." trailer so roundtrips stay clean
+        const cleanMsg = rawMsg.replace(/\n\nScore:[\s\S]*$/, "").trim() || "Update route";
+        const c = await this._createCommitObj(paths, cleanMsg, parentId, parent2Id, { timestamp });
+        loadedCommits[c.id] = c;
+        if (mark) markToCommitId.set(mark, c.id);
+        refTip.set(ref, c.id);
+      }
+    }
+
+    const newBranches = {};
+    for (const [ref, sha] of refTip.entries()) {
+      if (ref.startsWith("refs/heads/") && loadedCommits[sha]) {
+        const bName = ref.slice("refs/heads/".length);
+        if (bName && bName !== "__ltl_import_tmp") newBranches[bName] = sha;
+      }
+    }
+    if (Object.keys(newBranches).length === 0) {
+      // Fallback if stream only had staging ref commits without branch reset lines
+      const ids = Object.keys(loadedCommits);
+      if (ids.length === 0) throw new Error("No valid LTL route commits found in .fast-import stream");
+      newBranches["main"] = ids[ids.length - 1];
+    }
+
+    this.name = (repoName || "ltl-route-repo").replace(/\.fast-import$/i, "") || "ltl-route-repo";
+    this.commits = loadedCommits;
+    this.branches = newBranches;
+    this.currentBranch = newBranches["main"] ? "main" : Object.keys(newBranches)[0];
+    this.github = null;
+    await this.save();
+    return {
+      commits: Object.keys(loadedCommits).length,
+      branches: Object.keys(newBranches).length,
+    };
+  }
+
   /** Replace entire repo state from a saved `.ltl-repo.json` backup bundle. */
   async importRepoBundle(bundle) {
     if (!bundle || bundle.format !== "ltl-git-repo-v1" || !bundle.commits || !bundle.branches) {

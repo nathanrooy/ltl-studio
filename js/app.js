@@ -1874,7 +1874,18 @@ function bindUI() {
     ev.target.value = "";
     try {
       const text = await file.text();
-      if (file.name.toLowerCase().endsWith(".gpx")) {
+      const lowerName = file.name.toLowerCase();
+      const looksLikeFastImport =
+        lowerName.endsWith(".fast-import") ||
+        /^(?:reset|commit|blob)\b/.test(text.trimStart());
+
+      if (looksLikeFastImport) {
+        const res = await state.repo.importFastImportStream(text, file.name);
+        loadDraftFromHead({ fit: true });
+        showToast(
+          `Imported Git repo '${state.repo.name}' (${res.commits} commit${res.commits === 1 ? "" : "s"}, ${res.branches} branch${res.branches === 1 ? "" : "es"})`
+        );
+      } else if (lowerName.endsWith(".gpx")) {
         const { paths } = parseGPX(text);
         pushUndo();
         state.draftPaths = paths;
