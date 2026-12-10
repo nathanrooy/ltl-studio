@@ -808,8 +808,19 @@ export class LTLGitRepo {
     return resp.json();
   }
 
-  async pullFromGitHub({ owner, repo, token = "", filePath = "route.geojson", maxCommitsPerBranch = 25 }) {
+  async pullFromGitHub({
+    owner,
+    repo,
+    token = "",
+    filePath = "route.geojson",
+    maxCommitsPerBranch = 25,
+    onProgress = null,
+  }) {
+    const emit = (info) => {
+      if (typeof onProgress === "function") onProgress(info);
+    };
     const base = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+    emit({ phase: "branches", message: `Connecting to ${owner}/${repo} — fetching branches…`, done: 0, total: 0 });
     const ghBranches = await this._ghFetch(`${base}/branches?per_page=30`, { token });
     if (!Array.isArray(ghBranches) || ghBranches.length === 0) {
       throw new Error("GitHub repository has no branches yet (initialize with a README or push first).");
@@ -818,7 +829,14 @@ export class LTLGitRepo {
     const newBranches = {};
     const commitStubs = new Map();
 
-    for (const b of ghBranches) {
+    for (let bIdx = 0; bIdx < ghBranches.length; bIdx++) {
+      const b = ghBranches[bIdx];
+      emit({
+        phase: "commits",
+        message: `Scanning branch '${b.name}' (${bIdx + 1}/${ghBranches.length})…`,
+        done: bIdx,
+        total: ghBranches.length,
+      });
       newBranches[b.name] = b.commit.sha;
       const list = await this._ghFetch(
         `${base}/commits?sha=${encodeURIComponent(b.name)}&per_page=${maxCommitsPerBranch}`,
@@ -838,32 +856,58 @@ export class LTLGitRepo {
     }
 
     const loadedCommits = {};
+    const entries = [...commitStubs.entries()];
+    const totalCommits = entries.length;
+    let doneCommits = 0;
     let fetchedCount = 0;
-    for (const [sha, stub] of commitStubs.entries()) {
-      if (this.commits[sha] && this.commits[sha].remoteSha === sha) {
-        loadedCommits[sha] = this.commits[sha];
-        continue;
+
+    emit({
+      phase: "fetching",
+      message: `Loading ${totalCommits} commit${totalCommits === 1 ? "" : "s"}…`,
+      done: 0,
+      total: totalCommits,
+    });
+
+    // Fetch unseen commits with bounded concurrency (4) for ~3–4x faster pulls + smooth progress
+    const CONCURRENCY = 4;
+    let nextIdx = 0;
+    const worker = async () => {
+      while (nextIdx < entries.length) {
+        const [sha, stub] = entries[nextIdx++];
+        if (this.commits[sha] && this.commits[sha].remoteSha === sha) {
+          loadedCommits[sha] = this.commits[sha];
+        } else {
+          try {
+            const contentResp = await this._ghFetch(
+              `${base}/contents/${filePath}?ref=${encodeURIComponent(sha)}`,
+              { token }
+            );
+            if (contentResp && contentResp.content) {
+              const text = fromBase64Utf8(contentResp.content);
+              const { paths } = parseGeoJSON(text);
+              loadedCommits[sha] = await this._createCommitObj(
+                paths,
+                stub.message,
+                stub.parentId,
+                stub.parent2Id,
+                { id: sha, timestamp: stub.timestamp, remoteSha: sha }
+              );
+              fetchedCount++;
+            }
+          } catch {
+            // Commit did not contain route.geojson yet
+          }
+        }
+        doneCommits++;
+        emit({
+          phase: "fetching",
+          message: `Loading commits (${doneCommits}/${totalCommits}) — ${sha.slice(0, 7)}…`,
+          done: doneCommits,
+          total: totalCommits,
+        });
       }
-      try {
-        const contentResp = await this._ghFetch(
-          `${base}/contents/${filePath}?ref=${encodeURIComponent(sha)}`,
-          { token }
-        );
-        if (!contentResp || !contentResp.content) continue;
-        const text = fromBase64Utf8(contentResp.content);
-        const { paths } = parseGeoJSON(text);
-        loadedCommits[sha] = await this._createCommitObj(
-          paths,
-          stub.message,
-          stub.parentId,
-          stub.parent2Id,
-          { id: sha, timestamp: stub.timestamp, remoteSha: sha }
-        );
-        fetchedCount++;
-      } catch {
-        // Commit did not contain route.geojson yet
-      }
-    }
+    };
+    await Promise.all(Array.from({ length: Math.min(CONCURRENCY, entries.length) }, worker));
 
     const validBranches = {};
     for (const [bName, sha] of Object.entries(newBranches)) {
@@ -880,6 +924,7 @@ export class LTLGitRepo {
       if (c.parent2Id && !loadedCommits[c.parent2Id]) c.parent2Id = null;
     }
 
+    emit({ phase: "saving", message: "Saving repository locally…", done: totalCommits, total: totalCommits });
     this.name = `${owner}/${repo}`;
     this.commits = loadedCommits;
     this.branches = validBranches;
@@ -897,7 +942,17 @@ export class LTLGitRepo {
     };
   }
 
-  async pushBranchToGitHub({ owner, repo, token, branch = null, filePath = "route.geojson" }) {
+  async pushBranchToGitHub({
+    owner,
+    repo,
+    token,
+    branch = null,
+    filePath = "route.geojson",
+    onProgress = null,
+  }) {
+    const emit = (info) => {
+      if (typeof onProgress === "function") onProgress(info);
+    };
     if (!token || !token.trim()) {
       throw new Error("A GitHub Fine-Grained PAT (Contents: Read & Write) is required to push.");
     }
@@ -906,6 +961,7 @@ export class LTLGitRepo {
     if (!tipId || !this.commits[tipId]) throw new Error(`No commits on branch '${bName}'`);
 
     const base = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+    emit({ phase: "prepare", message: `Checking remote branch '${bName}' on ${owner}/${repo}…`, done: 0, total: 0 });
 
     const toPush = [];
     let curId = tipId;
@@ -931,6 +987,7 @@ export class LTLGitRepo {
       curId && this.commits[curId]?.remoteSha ? this.commits[curId].remoteSha : remoteBranchSha;
     let baseTreeSha = null;
     if (parentRemoteSha) {
+      emit({ phase: "prepare", message: `Reading base tree (${parentRemoteSha.slice(0, 7)})…`, done: 0, total: 0 });
       const parentCommitObj = await this._ghFetch(`${base}/git/commits/${parentRemoteSha}`, { token });
       baseTreeSha = parentCommitObj?.tree?.sha || null;
     }
@@ -941,10 +998,16 @@ export class LTLGitRepo {
       return { pushedCommits: 0, branch: bName, sha: remoteBranchSha };
     }
 
+    const totalSteps = toPush.length * 3 + 1;
+    let doneSteps = 0;
     let latestSha = parentRemoteSha;
     const idRemap = new Map();
 
-    for (const localCommit of toPush) {
+    for (let i = 0; i < toPush.length; i++) {
+      const localCommit = toPush[i];
+      const tag = `${i + 1}/${toPush.length}`;
+      const shortMsg = (localCommit.message || "Update").slice(0, 32);
+
       const geojsonText =
         JSON.stringify(
           routeToGeoJSON(localCommit.paths, {
@@ -957,12 +1020,25 @@ export class LTLGitRepo {
           2
         ) + "\n";
 
+      emit({
+        phase: "blob",
+        message: `Commit ${tag}: uploading route blob (${(geojsonText.length / 1024).toFixed(0)} KB)…`,
+        done: doneSteps,
+        total: totalSteps,
+      });
       const blob = await this._ghFetch(`${base}/git/blobs`, {
         method: "POST",
         token,
         body: { content: toBase64Utf8(geojsonText), encoding: "base64" },
       });
+      doneSteps++;
 
+      emit({
+        phase: "tree",
+        message: `Commit ${tag}: creating Git tree…`,
+        done: doneSteps,
+        total: totalSteps,
+      });
       const treeBody = {
         tree: [{ path: filePath, mode: "100644", type: "blob", sha: blob.sha }],
       };
@@ -972,7 +1048,14 @@ export class LTLGitRepo {
         token,
         body: treeBody,
       });
+      doneSteps++;
 
+      emit({
+        phase: "commit",
+        message: `Commit ${tag}: writing "${shortMsg}"…`,
+        done: doneSteps,
+        total: totalSteps,
+      });
       const parents = [];
       if (latestSha) parents.push(latestSha);
       if (localCommit.parent2Id) {
@@ -995,12 +1078,19 @@ export class LTLGitRepo {
           parents,
         },
       });
+      doneSteps++;
 
       latestSha = created.sha;
       baseTreeSha = tree.sha;
       idRemap.set(localCommit.id, created.sha);
     }
 
+    emit({
+      phase: "ref",
+      message: `Updating branch ref 'refs/heads/${bName}'…`,
+      done: doneSteps,
+      total: totalSteps,
+    });
     const finalSha = latestSha || this.commits[tipId].remoteSha;
     if (remoteBranchSha) {
       await this._ghFetch(`${base}/git/refs/heads/${encodeURIComponent(bName)}`, {
@@ -1015,7 +1105,9 @@ export class LTLGitRepo {
         body: { ref: `refs/heads/${bName}`, sha: finalSha },
       });
     }
+    doneSteps = totalSteps;
 
+    emit({ phase: "saving", message: "Saving synced commit SHAs locally…", done: doneSteps, total: totalSteps });
     for (const [oldId, newSha] of idRemap.entries()) {
       const c = this.commits[oldId];
       if (!c) continue;

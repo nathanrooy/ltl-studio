@@ -1917,25 +1917,61 @@ function bindUI() {
   });
 
   // GitHub Direct Sync Modal
+  const setGHSyncBusy = (busy, mode = null) => {
+    $("btn-gh-pull").disabled = busy;
+    $("btn-gh-push").disabled = busy;
+    for (const id of ["gh-owner", "gh-repo", "gh-path", "gh-token"]) $(id).disabled = busy;
+    $("btn-gh-pull").textContent = busy && mode === "pull" ? "Pulling…" : "Pull All Branches";
+    $("btn-gh-push").textContent = busy && mode === "push" ? "Pushing…" : "Push Active Branch";
+  };
+
+  const updateGHProgress = ({ message = "Working…", done = 0, total = 0 } = {}) => {
+    $("gh-feedback").classList.add("hidden");
+    $("gh-progress-wrap").classList.remove("hidden");
+    $("gh-progress-text").textContent = message;
+    const fill = $("gh-progress-fill");
+    if (total > 0) {
+      const pct = Math.max(0, Math.min(100, Math.round((done / total) * 100)));
+      fill.classList.remove("is-indeterminate");
+      fill.style.width = `${pct}%`;
+      $("gh-progress-pct").textContent = `${pct}%`;
+    } else {
+      fill.classList.add("is-indeterminate");
+      fill.style.width = "";
+      $("gh-progress-pct").textContent = "";
+    }
+  };
+
+  const hideGHProgress = () => {
+    $("gh-progress-wrap").classList.add("hidden");
+    $("gh-progress-fill").classList.remove("is-indeterminate");
+    $("gh-progress-fill").style.width = "0%";
+  };
+
   $("btn-github-modal").addEventListener("click", () => {
     const saved = loadGHConfig();
     $("gh-owner").value = saved.owner || state.repo.github?.owner || "";
     $("gh-repo").value = saved.repo || state.repo.github?.repo || "";
     $("gh-path").value = saved.filePath || state.repo.github?.filePath || "route.geojson";
     $("gh-token").value = saved.token || "";
+    hideGHProgress();
     $("gh-feedback").classList.add("hidden");
     $("modal-github").classList.remove("hidden");
   });
   $("btn-gh-pull").addEventListener("click", async () => {
     const cfg = readAndSaveGHConfig();
     if (!cfg.owner || !cfg.repo) return setGHFeedback("Enter both Owner and Repository Name.", false);
-    setGHFeedback("Pulling branches & commit history from api.github.com...", true);
+    setGHSyncBusy(true, "pull");
+    updateGHProgress({ message: `Connecting to ${cfg.owner}/${cfg.repo}…`, done: 0, total: 0 });
     try {
-      const res = await state.repo.pullFromGitHub(cfg);
+      const res = await state.repo.pullFromGitHub({ ...cfg, onProgress: updateGHProgress });
       loadDraftFromHead({ fit: true });
       setGHFeedback(`Pulled ${res.branches} branch(es), ${res.commits} commit(s) (${res.fetchedCount} fetched).`, true);
     } catch (err) {
       setGHFeedback(err.message, false);
+    } finally {
+      hideGHProgress();
+      setGHSyncBusy(false);
     }
   });
   $("btn-gh-push").addEventListener("click", async () => {
@@ -1944,13 +1980,21 @@ function bindUI() {
     if (diffRoutes(getHeadPaths(), state.draftPaths).isDirty) {
       return setGHFeedback("Commit your draft changes locally before pushing to GitHub.", false);
     }
-    setGHFeedback(`Pushing branch '${state.repo.currentBranch}' to ${cfg.owner}/${cfg.repo}...`, true);
+    setGHSyncBusy(true, "push");
+    updateGHProgress({ message: `Preparing push for '${state.repo.currentBranch}'…`, done: 0, total: 0 });
     try {
-      const res = await state.repo.pushBranchToGitHub({ ...cfg, branch: state.repo.currentBranch });
+      const res = await state.repo.pushBranchToGitHub({
+        ...cfg,
+        branch: state.repo.currentBranch,
+        onProgress: updateGHProgress,
+      });
       renderGitSidebar();
       setGHFeedback(`Pushed ${res.pushedCommits} commit(s) to ${cfg.owner}/${cfg.repo}@${res.branch} (${res.sha.slice(0, 7)})!`, true);
     } catch (err) {
       setGHFeedback(err.message, false);
+    } finally {
+      hideGHProgress();
+      setGHSyncBusy(false);
     }
   });
 

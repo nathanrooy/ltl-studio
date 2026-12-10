@@ -360,6 +360,16 @@
         Fine-Grained PAT <span class="muted-note">(optional for public Pull; needs Contents: Read &amp; Write for Push; stored only in localStorage)</span>
       </label>
       <input type="password" id="gh-token" placeholder="github_pat_..." autocomplete="off" />
+      <div id="gh-progress-wrap" class="gh-progress hidden" aria-live="polite">
+        <div class="gh-prog-head">
+          <span class="gh-spinner" aria-hidden="true"></span>
+          <span id="gh-progress-text">Connecting to GitHub…</span>
+          <span id="gh-progress-pct" class="gh-prog-pct"></span>
+        </div>
+        <div class="gh-prog-track">
+          <div id="gh-progress-fill" class="gh-prog-fill"></div>
+        </div>
+      </div>
       <div id="gh-feedback" class="gh-feedback hidden"></div>
       <div class="modal-actions">
         <button class="btn btn-ghost" data-close="modal-github">Close</button>

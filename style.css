@@ -1198,6 +1198,80 @@ html, body, #app {
   margin-top: 14px;
 }
 
+.gh-progress {
+  margin-top: 10px;
+  padding: 9px 10px;
+  border-radius: 7px;
+  background: rgba(56, 189, 248, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+}
+
+.gh-prog-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: #e0f2fe;
+  margin-bottom: 7px;
+}
+
+#gh-progress-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gh-prog-pct {
+  color: #7dd3fc;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.gh-spinner {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid rgba(56, 189, 248, 0.28);
+  border-top-color: #38bdf8;
+  animation: gh-spin 0.75s linear infinite;
+  flex-shrink: 0;
+}
+
+@keyframes gh-spin {
+  to { transform: rotate(360deg); }
+}
+
+.gh-prog-track {
+  position: relative;
+  height: 5px;
+  background: rgba(148, 163, 184, 0.18);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.gh-prog-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #0284c7, #38bdf8);
+  border-radius: 999px;
+  transition: width 0.18s ease-out;
+}
+
+.gh-prog-fill.is-indeterminate {
+  width: 38% !important;
+  position: absolute;
+  left: 0;
+  animation: gh-indet 1.15s ease-in-out infinite;
+}
+
+@keyframes gh-indet {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(300%); }
+}
+
 .gh-feedback {
   margin-top: 10px;
   padding: 8px 10px;

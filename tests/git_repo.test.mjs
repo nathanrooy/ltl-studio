@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { joinSubpaths } from "../js/geom.js";
+import { joinSubpaths, routeToGeoJSON } from "../js/geom.js";
 import { LTLGitRepo, sanitizeBranchName } from "../js/git.js";
 
 const sub1 = [[40.750, -73.890], [40.750, -73.885], [40.752, -73.885]];
@@ -125,4 +125,83 @@ test("exportFastImportStream reconstructs a real Git repository with MultiLineSt
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("pullFromGitHub and pushBranchToGitHub emit live onProgress updates", async () => {
+  const repo = new LTLGitRepo();
+  await repo.initWithRoute([sub1], "Seed route");
+  await repo.commit([sub1, sub2], "Add second subpath");
+
+  let shaSeq = 1;
+  const createdCommits = new Map();
+  const createdBlobs = new Map();
+
+  // Stub _ghFetch to simulate GitHub REST Git Data API for push & pull
+  repo._ghFetch = async (url, { method = "GET", body = null } = {}) => {
+    if (url.includes("/git/ref/heads/")) throw new Error("GitHub API 404: Not Found");
+    if (method === "POST" && url.endsWith("/git/blobs")) {
+      const sha = `blob_${shaSeq++}`;
+      createdBlobs.set(sha, body.content);
+      return { sha };
+    }
+    if (method === "POST" && url.endsWith("/git/trees")) {
+      return { sha: `tree_${shaSeq++}`, blobSha: body.tree[0].sha };
+    }
+    if (method === "POST" && url.endsWith("/git/commits")) {
+      const sha = `ghsha000${shaSeq++}`;
+      createdCommits.set(sha, { sha, message: body.message, parents: body.parents });
+      return { sha };
+    }
+    if (method === "POST" && url.endsWith("/git/refs")) {
+      return { ref: body.ref, object: { sha: body.sha } };
+    }
+    throw new Error(`Unexpected push mock call: ${method} ${url}`);
+  };
+
+  const pushEvents = [];
+  const pushRes = await repo.pushBranchToGitHub({
+    owner: "tester",
+    repo: "secret-ltl",
+    token: "ghp_fake",
+    onProgress: (ev) => pushEvents.push(ev),
+  });
+  assert.equal(pushRes.pushedCommits, 2);
+  assert.ok(pushEvents.some((e) => e.phase === "prepare"));
+  assert.ok(pushEvents.some((e) => e.phase === "blob"));
+  assert.ok(pushEvents.some((e) => e.phase === "tree"));
+  assert.ok(pushEvents.some((e) => e.phase === "commit"));
+  assert.ok(pushEvents.some((e) => e.phase === "ref"));
+  assert.ok(pushEvents.some((e) => e.phase === "saving"));
+
+  // Now test batched pullFromGitHub progress reporting into a fresh repo
+  const fresh = new LTLGitRepo();
+  const gjB64 = Buffer.from(JSON.stringify(routeToGeoJSON([sub1])), "utf8").toString("base64");
+  fresh._ghFetch = async (url) => {
+    if (url.includes("/branches")) return [{ name: "main", commit: { sha: "c2_sha" } }];
+    if (url.includes("/commits?sha=")) {
+      return [
+        { sha: "c2_sha", parents: [{ sha: "c1_sha" }], commit: { message: "Second", committer: { date: "2026-12-06T12:00:00Z" } } },
+        { sha: "c1_sha", parents: [], commit: { message: "First", committer: { date: "2026-12-06T11:00:00Z" } } },
+      ];
+    }
+    if (url.includes("/contents/")) return { content: gjB64 };
+    throw new Error(`Unexpected pull mock call: ${url}`);
+  };
+
+  const pullEvents = [];
+  const pullRes = await fresh.pullFromGitHub({
+    owner: "tester",
+    repo: "secret-ltl",
+    token: "ghp_fake",
+    onProgress: (ev) => pullEvents.push(ev),
+  });
+  assert.equal(pullRes.branches, 1);
+  assert.equal(pullRes.commits, 2);
+  assert.equal(pullRes.fetchedCount, 2);
+  assert.ok(pullEvents.some((e) => e.phase === "branches"));
+  assert.ok(pullEvents.some((e) => e.phase === "commits"));
+  const fetchEvs = pullEvents.filter((e) => e.phase === "fetching");
+  assert.equal(fetchEvs[fetchEvs.length - 1].done, 2);
+  assert.equal(fetchEvs[fetchEvs.length - 1].total, 2);
+  assert.ok(pullEvents.some((e) => e.phase === "saving"));
 });
